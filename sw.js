@@ -1,6 +1,6 @@
 /* Lunkanban service worker — offline app shell.
    Bump CACHE_VERSION whenever sw.js, index.html, styles.css, or app.js changes. */
-const CACHE_VERSION = 'lunkanban-v1';
+const CACHE_VERSION = 'lunkanban-v4';
 const CORE_CACHE = CACHE_VERSION + '-core';
 const FONT_CACHE = CACHE_VERSION + '-fonts';
 

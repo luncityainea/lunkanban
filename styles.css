@@ -274,3 +274,21 @@ kbd{background:#fff;border:1px solid #b39b6e;border-bottom-width:2px;border-radi
   .search-wrap{flex-basis:100%}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* ---- Google sign-in / auth bar ---- */
+.auth-bar{margin-top:10px;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;position:relative}
+.btn-google{display:inline-flex;align-items:center;gap:10px;background:#fff;color:#3c4043;border:1px solid #dadce0;border-radius:6px;padding:8px 14px;font-family:'Inter',system-ui,sans-serif;font-size:13px;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12),0 1px 3px rgba(0,0,0,.08);cursor:pointer;transition:box-shadow .15s ease,background .15s ease,transform .04s ease}
+.btn-google:hover{background:#f8f9fa;box-shadow:0 2px 4px rgba(0,0,0,.16)}
+.btn-google:active{transform:translateY(1px)}
+.btn-google:disabled{opacity:.65;cursor:default}
+.btn-google .google-g{flex:0 0 18px;display:block}
+.user-chip{display:inline-flex;align-items:center;gap:10px;background:rgba(255,255,255,.94);color:#2c2418;border:1px solid #d8d2c8;border-radius:999px;padding:5px 12px 5px 6px;box-shadow:0 1px 3px rgba(0,0,0,.18);font-family:'Inter',system-ui,sans-serif;max-width:100%}
+.user-chip[hidden]{display:none !important}
+.user-avatar{width:30px;height:30px;border-radius:50%;object-fit:cover;background:#d4c9b8;flex:0 0 30px;border:1px solid #c9bda8}
+.user-avatar[hidden]{display:none !important}
+.user-meta{display:flex;flex-direction:column;line-height:1.2;min-width:0}
+.user-name{font-size:13px;font-weight:700;color:#2f2418;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+.user-email{font-size:11px;color:#6a5f52;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+.auth-error{width:100%;margin:4px 0 0;font-size:12px;color:#fde68a;text-align:center;font-family:'Inter',system-ui,sans-serif;text-shadow:0 1px 2px rgba(0,0,0,.4)}
+.auth-error[hidden]{display:none !important}
+@media (max-width:700px){.user-name,.user-email{max-width:160px}}

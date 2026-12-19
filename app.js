@@ -1,6 +1,14 @@
 'use strict';
 /* Lunkanban — skeuomorphic corkboard Kanban. Vanilla JS, localStorage persistence. */
-const STORAGE_KEY = 'lunkanban_state_v1';
+const STORAGE_KEY_BASE = 'lunkanban_state_v1';
+const LEGACY_STORAGE_KEY = 'lunkanban_state_v1';
+function storageKeyForUser(user) {
+  if (!user) return LEGACY_STORAGE_KEY; // guest / signed-out
+  // key per gmail (email). Sanitize to be safe as a localStorage key.
+  const id = (user.email || user.uid || 'user').toLowerCase().replace(/[^a-z0-9@._-]/g, '_');
+  return STORAGE_KEY_BASE + '__' + encodeURIComponent(id);
+}
+let activeStorageKey = LEGACY_STORAGE_KEY;
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const uid = (p = 'id') => p + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -154,6 +162,151 @@ function seedState() {
   };
 }
 
+/* ---------------- Firebase Auth (Google sign-in/register) ---------------- */
+const FIREBASE_CONFIG = window.LUNKANBAN_FIREBASE_CONFIG || null;
+let currentUser = null;
+let db = null;
+let cloudSaveTimer = null;
+let cloudLoadSeq = 0; // guards against stale async loads
+
+function initAuth() {
+  const btnIn = $('#btnGoogleSignIn');
+  const btnOut = $('#btnSignOut');
+  const errEl = $('#authError');
+  if (!btnIn) return;
+  const showErr = (msg) => { if (!errEl) return; errEl.textContent = msg || ''; errEl.hidden = !msg; };
+
+  if (!FIREBASE_CONFIG || !window.firebase) {
+    btnIn.disabled = true;
+    btnIn.title = 'Firebase is not configured';
+    showErr('Sign-in unavailable: Firebase not configured.');
+    return;
+  }
+  try {
+    if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+    if (firebase.firestore) {
+      db = firebase.firestore();
+    }
+  } catch (e) {
+    console.error('Firebase init failed', e);
+    showErr('Sign-in unavailable: Firebase init failed.');
+    return;
+  }
+
+  const provider = new firebase.auth.GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+
+  btnIn.addEventListener('click', async () => {
+    showErr('');
+    btnIn.disabled = true;
+    try {
+      await firebase.auth().signInWithPopup(provider);
+      // first-time sign-in via Google also acts as registration
+    } catch (e) {
+      console.error('Google sign-in failed', e);
+      const code = (e && e.code) || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        // user cancelled
+      } else if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found' || code === 'auth/admin-restricted-operation') {
+        showErr('Google sign-in is not enabled for this Firebase project. Enable Google in Firebase Console → Authentication → Sign-in method.');
+      } else if (code === 'auth/unauthorized-domain') {
+        showErr('This domain is not authorized for sign-in. Add it in Firebase Console → Authentication → Settings → Authorized domains.');
+      } else if (code === 'auth/popup-blocked') {
+        try { await firebase.auth().signInWithRedirect(provider); return; }
+        catch (_) { showErr('Sign-in popup was blocked. Please allow popups and try again.'); }
+      } else {
+        showErr('Sign-in failed: ' + ((e && e.message) || 'Unknown error'));
+      }
+    } finally {
+      btnIn.disabled = false;
+    }
+  });
+
+  if (btnOut) {
+    btnOut.addEventListener('click', async () => {
+      showErr('');
+      try { await firebase.auth().signOut(); }
+      catch (e) { console.error('Sign-out failed', e); showErr('Sign-out failed.'); }
+    });
+  }
+
+  firebase.auth().onAuthStateChanged(async (user) => {
+    const prevKey = activeStorageKey;
+    currentUser = user || null;
+    activeStorageKey = storageKeyForUser(currentUser);
+    renderAuthUser(user);
+
+    // Switch board data to the signed-in user's own storage (per Gmail).
+    if (prevKey !== activeStorageKey) {
+      // Load local first for instant render, then prefer cloud for signed-in users.
+      loadState();
+      editingCardId = null; draft = null;
+      const cardModal = $('#cardModal');
+      if (cardModal) cardModal.hidden = true;
+      syncShelfControls();
+      populateFilterOptions();
+      renderBoard();
+
+      if (currentUser) {
+        const hadCloud = await loadCloudStateForCurrentUser();
+        if (currentUser && activeStorageKey === storageKeyForUser(currentUser)) {
+          if (hadCloud) {
+            syncShelfControls();
+            populateFilterOptions();
+            renderBoard();
+            toast(`Signed in as ${currentUser.email || currentUser.displayName}. Your board was loaded from your account.`, 'ok');
+          } else {
+            // First sign-in on this account: push current local/seed state to cloud.
+            await flushCloudSave();
+            toast(`Signed in as ${currentUser.email || currentUser.displayName}. A new board was created for this account.`, 'ok');
+          }
+        }
+      } else {
+        toast('Signed out. Showing the local board on this device.', 'ok');
+      }
+    }
+
+    const commentAuthor = $('#fCommentAuthor');
+    if (commentAuthor && user && !commentAuthor.value.trim()) {
+      commentAuthor.value = user.displayName || user.email || '';
+    }
+  });
+}
+
+function renderAuthUser(user) {
+  const btnIn = $('#btnGoogleSignIn');
+  const chip = $('#userChip');
+  const avatar = $('#userAvatar');
+  const nameEl = $('#userName');
+  const emailEl = $('#userEmail');
+  const note = $('#storageNote');
+  if (!btnIn || !chip) return;
+  if (user) {
+    btnIn.hidden = true;
+    chip.hidden = false;
+    if (avatar) {
+      if (user.photoURL) { avatar.src = user.photoURL; avatar.hidden = false; avatar.alt = (user.displayName || 'User') + ' avatar'; }
+      else { avatar.removeAttribute('src'); avatar.hidden = true; }
+    }
+    if (nameEl) nameEl.textContent = user.displayName || 'Signed in';
+    if (emailEl) emailEl.textContent = user.email || '';
+    if (note) note.innerHTML = `Signed in as <strong>${esc(user.email || user.displayName || 'your account')}</strong>. Your board is saved to your account (per Gmail) and also cached on this device. Export JSON for a backup.`;
+  } else {
+    btnIn.hidden = false;
+    btnIn.disabled = false;
+    chip.hidden = true;
+    if (avatar) { avatar.removeAttribute('src'); avatar.hidden = true; }
+    if (nameEl) nameEl.textContent = '';
+    if (emailEl) emailEl.textContent = '';
+    if (note) note.innerHTML = 'Lunkanban is saved locally in your browser. Sign in with Google to keep your board tied to your Gmail account (syncs across devices). Export JSON for a backup you can import anywhere.';
+  }
+}
+
+function getSignedInName() {
+  if (currentUser) return currentUser.displayName || currentUser.email || '';
+  return '';
+}
+
 /* ---------------- State ---------------- */
 let state = null;
 let editingCardId = null;   // null = create mode when modal open
@@ -203,8 +356,59 @@ function normalizeState(raw) {
 function randRotation() { return Math.round((Math.random() * 2.4 - 1.2) * 10) / 10; }
 
 function save() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+  try { localStorage.setItem(activeStorageKey, JSON.stringify(state)); }
   catch (e) { toast('Could not save to local storage (storage may be full). Export a backup, then clear some space.', 'error'); }
+  scheduleCloudSave();
+}
+
+function userDocRef() {
+  if (!db || !currentUser) return null;
+  return db.collection('users').doc(currentUser.uid);
+}
+
+function scheduleCloudSave() {
+  if (!userDocRef() || !state) return;
+  clearTimeout(cloudSaveTimer);
+  cloudSaveTimer = setTimeout(() => { flushCloudSave(); }, 800);
+}
+
+async function flushCloudSave() {
+  const ref = userDocRef();
+  if (!ref || !state) return;
+  const payload = {
+    state,
+    email: currentUser.email || '',
+    displayName: currentUser.displayName || '',
+    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+  };
+  try {
+    await ref.set(payload, { merge: true });
+  } catch (e) {
+    console.error('Cloud save failed', e);
+    // Non-fatal: local save already succeeded.
+  }
+}
+
+async function loadCloudStateForCurrentUser() {
+  const ref = userDocRef();
+  if (!ref) return false;
+  const seq = ++cloudLoadSeq;
+  try {
+    const snap = await ref.get();
+    if (seq !== cloudLoadSeq) return false; // user changed meanwhile
+    if (snap.exists) {
+      const data = snap.data() || {};
+      if (data.state && typeof data.state === 'object') {
+        state = normalizeState(data.state);
+        // also cache locally for offline/fast load
+        try { localStorage.setItem(activeStorageKey, JSON.stringify(state)); } catch (_) {}
+        return true;
+      }
+    }
+  } catch (e) {
+    console.error('Cloud load failed', e);
+  }
+  return false;
 }
 function recordTodaySnapshot() {
   const today = dateKey();
@@ -220,12 +424,23 @@ function persist() { recordTodaySnapshot(); save(); }
 
 function loadState() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(activeStorageKey);
     if (raw) {
       const parsed = normalizeState(JSON.parse(raw));
       if (parsed.columns.length && parsed.cards.length !== undefined) { state = parsed; return; }
     }
   } catch (e) { /* fall through to seed */ }
+  // For a signed-in user with no saved board yet, start from the legacy/local board
+  // if one exists (so their existing work isn't "lost"), otherwise seed a fresh demo.
+  if (activeStorageKey !== LEGACY_STORAGE_KEY) {
+    try {
+      const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (legacy) {
+        const parsed = normalizeState(JSON.parse(legacy));
+        if (parsed.columns.length) { state = parsed; persist(); return; }
+      }
+    } catch (e) { /* ignore */ }
+  }
   state = seedState();
   persist();
 }
@@ -1178,7 +1393,8 @@ function bindEvents() {
   const addComment = () => {
     const text = $('#fCommentText').value.trim();
     if (!text) return;
-    const author = $('#fCommentAuthor').value.trim() || 'Anonymous';
+    const signed = getSignedInName();
+    const author = $('#fCommentAuthor').value.trim() || signed || 'Anonymous';
     draft.comments.push({ id: uid('cmt'), author, text, at: new Date().toISOString() });
     logActivity(draft, `Commented (${author})`);
     $('#fCommentText').value = '';
@@ -1206,6 +1422,7 @@ function init() {
   recordTodaySnapshot();
   save();
   bindEvents();
+  initAuth();
   syncShelfControls();
   populateFilterOptions();
   renderBoard();
